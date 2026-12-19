@@ -1,0 +1,121 @@
+name: Auto-build Basalt Windows (RTX 5070, sm_120)
+
+# Watches jesdga95/basalt master. When a new commit lands, builds the
+# Windows x64 sm_120 binaries and publishes them as a release.
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Upstream ref to build (empty = master)'
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-build-basalt-windows
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: jesdga95/basalt
+  CUDA_VERSION: '13.0.2'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      sha: ${{ steps.check.outputs.sha }}
+      short: ${{ steps.check.outputs.short }}
+    steps:
+      - name: Compare upstream HEAD with the last built release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REF="${{ inputs.ref }}"
+          if [ -z "$REF" ]; then REF=refs/heads/master; fi
+          SHA=$(git ls-remote "https://github.com/$UPSTREAM.git" "$REF" | cut -f1)
+          if [ -z "$SHA" ]; then echo "cannot resolve $REF in $UPSTREAM" >&2; exit 1; fi
+          SHORT=${SHA:0:7}
+          LAST=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName --jq '[.[].tagName] | join(" ")')
+          echo "upstream $REF = $SHA (built tags: ${LAST:-none})"
+          if echo "$LAST" | grep -q -- "-auto$SHORT"; then
+            echo "already built, skipping"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jesdga95/basalt
+          ref: ${{ needs.check.outputs.sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: ./.github/actions/toolchain
+        with:
+          cuda-version: ${{ env.CUDA_VERSION }}
+          cache-key: windows-2022-auto
+
+      - name: Resolve version tag
+        id: tag
+        shell: bash
+        run: |
+          VER=$(grep -oE 'project\(basalt VERSION [0-9.]+' CMakeLists.txt | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          if [ -z "$VER" ]; then echo "cannot read the version from CMakeLists.txt" >&2; exit 1; fi
+          TAG="v${VER}-auto${{ needs.check.outputs.short }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Configure (sm_120, Qwen4 models)
+        shell: bash
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DBUILD_TESTING=OFF
+          -DBASALT_MODELS=qwen4exp
+          -DBASALT_PYTHON_ENV=OFF
+          -DBASALT_CUDA_RUNPATH=OFF
+          -DCMAKE_CUDA_ARCHITECTURES=120
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        shell: bash
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Package
+        shell: bash
+        run: python tools/package_release.py --tag "${{ steps.tag.outputs.tag }}" --platform windows-x64 --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: basalt-win-x64-${{ needs.check.outputs.short }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.tag.outputs.tag }}" dist/* \
+            --title "Basalt ${{ steps.tag.outputs.version }} auto-build ${{ needs.check.outputs.short }} (Win x64 sm_120)" \
+            --notes "Built from jesdga95/basalt@${{ needs.check.outputs.sha }}. Windows x64, sm_120 (RTX 50 series), CUDA $CUDA_VERSION. Models: qwen4exp."
