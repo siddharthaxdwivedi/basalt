@@ -117,5 +117,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${{ steps.tag.outputs.tag }}" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
             --title "Basalt ${{ steps.tag.outputs.version }} auto-build ${{ needs.check.outputs.short }} (Win x64 sm_120)" \
             --notes "Built from jesdga95/basalt@${{ needs.check.outputs.sha }}. Windows x64, sm_120 (RTX 50 series), CUDA $CUDA_VERSION. Models: qwen4exp."
