@@ -37,7 +37,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           REF="${{ inputs.ref }}"
-          if [ -z "$REF" ]; then REF=refs/heads/master; fi
+          if [ -z "$REF" ]; then REF=refs/heads/main; fi
           SHA=$(git ls-remote "https://github.com/$UPSTREAM.git" "$REF" | cut -f1)
           if [ -z "$SHA" ]; then echo "cannot resolve $REF in $UPSTREAM" >&2; exit 1; fi
           SHORT=${SHA:0:7}
