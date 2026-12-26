@@ -4,8 +4,12 @@ name: Auto-build Basalt Windows (RTX 5070, sm_120)
 # Windows x64 sm_120 binaries and publishes them as a release.
 
 on:
+  # 7 and 37 past the hour instead of 0/30: GitHub drops scheduled runs most at the busy marks.
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '7,37 * * * *'
+  # Any commit to this fork (workflow edits, keep-alive) re-registers the schedule and checks right away.
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       ref:
