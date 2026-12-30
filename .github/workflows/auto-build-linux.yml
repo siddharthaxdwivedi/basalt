@@ -108,10 +108,11 @@ jobs:
 
       - name: Package
         run: |
-          if [ ! -x build/bin/basalt ]; then echo "build/bin/basalt not found" >&2; exit 1; fi
+          # basalt's CMake puts executables in <repo>/bin, not the build dir
+          if [ ! -x bin/basalt ]; then echo "bin/basalt not found" >&2; ls -la bin/ 2>/dev/null; exit 1; fi
           mkdir -p pkg
-          cp -r build/bin pkg/bin
-          cp -r serve pkg/serve
+          cp -r bin pkg/bin
+          cp -r serve pkg/serve 2>/dev/null || true
           cp pyproject.toml uv.lock pkg/ 2>/dev/null || true
           cp -r data pkg/data 2>/dev/null || true
           cp README.md pkg/ 2>/dev/null || true
