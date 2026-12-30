@@ -107,22 +107,24 @@ jobs:
         run: cmake --build build -j "$(nproc)"
 
       - name: Package
+        id: package
         run: |
-          # basalt's CMake puts executables in <repo>/bin, not the build dir
-          if [ ! -x bin/basalt ]; then echo "bin/basalt not found" >&2; ls -la bin/ 2>/dev/null; exit 1; fi
-          mkdir -p pkg
-          cp -r bin pkg/bin
-          cp -r serve pkg/serve 2>/dev/null || true
-          cp pyproject.toml uv.lock pkg/ 2>/dev/null || true
-          cp -r data pkg/data 2>/dev/null || true
-          cp README.md pkg/ 2>/dev/null || true
-          tar -czf "basalt-linux-x64-${{ steps.sync.outputs.built_sha }}.tar.gz" -C pkg .
-          ls -la "basalt-linux-x64-${{ steps.sync.outputs.built_sha }}.tar.gz"
+          # upstream's packager (tools/package_release.py): bin/, serve/, tools/ (tokenizer,
+          # model_file, migrations), data/, docs/, licences, pyproject.toml + uv.lock.
+          # My hand-rolled tar missed tools/ -> serve/config_check.py: No module named 'tools'.
+          VER=$(sed -n 's/^project(basalt VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -1)
+          [ -n "$VER" ] || { echo "could not read the basalt version from CMakeLists.txt" >&2; exit 1; }
+          PTAG="v${VER}-auto${{ steps.sync.outputs.built_sha }}"
+          python3 tools/package_release.py --tag "$PTAG" --platform linux-x64 --out dist
+          ARCHIVE=$(ls dist/*.tar.gz | head -1)
+          [ -n "$ARCHIVE" ] || { echo "no archive produced" >&2; exit 1; }
+          ls -la "$ARCHIVE"
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
           name: basalt-linux-x64-${{ steps.sync.outputs.built_sha }}
-          path: basalt-linux-x64-${{ steps.sync.outputs.built_sha }}.tar.gz
+          path: ${{ steps.package.outputs.archive }}
           retention-days: 90
 
       - name: Publish release
@@ -130,7 +132,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="auto-linux-${{ steps.sync.outputs.built_sha }}"
-          gh release create "$tag" "basalt-linux-x64-${{ steps.sync.outputs.built_sha }}.tar.gz" \
+          gh release create "$tag" "${{ steps.package.outputs.archive }}" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Basalt auto-build ${{ steps.sync.outputs.built_sha }} (Linux x64 sm_120)" \
-            --notes "Built from $UPSTREAM@${{ needs.check.outputs.sha }}. Linux x64, sm_120 (RTX 5070), CUDA ${{ env.CUDA_VERSION }}. Models: qwen4exp (Qwen4-35B-A3B + Flash-Next). Runtime-dispatched AVX-512 CPU kernels. Run: bin/basalt serve <model>."
+            --notes "Built from $UPSTREAM@${{ needs.check.outputs.sha }}. Linux x64, sm_120 (RTX 5070), CUDA ${{ env.CUDA_VERSION }}. Models: qwen4exp (Qwen4-35B-A3B + Flash-Next). Packaged with tools/package_release.py. Run: uv sync && bin/basalt serve <model>."
