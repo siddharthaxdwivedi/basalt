@@ -1,0 +1,135 @@
+name: Auto-build Basalt Linux (RTX 5070, sm_120)
+
+# Watches jesdga95/basalt main. When a new commit lands, builds basalt serve
+# for sm_120 (RTX 50-series / 5070) on a Linux runner and publishes it as a
+# release tagged auto-linux-<short-sha>. Mirrors upstream's release.yml Linux
+# job (CUDA 13.0.2, Ninja, ccache) but trims to the qwen4exp model set.
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Upstream ref to build (empty = main)'
+        default: ''
+      force:
+        description: 'Rebuild even if this commit already has a release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-build-linux-basalt
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: jesdga95/basalt
+  CUDA_VERSION: '13.0.2'
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      sha: ${{ steps.check.outputs.sha }}
+      short: ${{ steps.check.outputs.short }}
+    steps:
+      - name: Compare upstream HEAD with the last built release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REF="${{ inputs.ref }}"
+          if [ -z "$REF" ]; then REF=refs/heads/main; fi
+          SHA=$(git ls-remote "https://github.com/$UPSTREAM.git" "$REF" | cut -f1)
+          if [ -z "$SHA" ]; then echo "cannot resolve $REF in $UPSTREAM" >&2; exit 1; fi
+          SHORT=${SHA:0:7}
+          echo "upstream $REF = $SHA"
+          TAG="auto-linux-$SHORT"
+          if [ "${{ inputs.force }}" != "true" ] && gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG already exists, skipping"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sync to upstream
+        id: sync
+        env:
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          git fetch --quiet --depth=1 "https://github.com/$UPSTREAM.git" "$SHA" \
+            || git fetch --quiet --depth=1 "https://github.com/$UPSTREAM.git" main
+          git reset --hard FETCH_HEAD
+          git log --oneline -1
+          echo "built_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      # upstream's own toolchain: CUDA 13.0 toolkit + ccache, same keys as ci/release
+      - uses: ./.github/actions/toolchain
+        with:
+          cuda-version: ${{ env.CUDA_VERSION }}
+          cache-key: ubuntu-24.04
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Configure (sm_120, qwen4exp)
+        run: |
+          cmake -S . -B build -G Ninja
+            -DCMAKE_BUILD_TYPE=Release
+            -DBUILD_TESTING=OFF
+            -DBASALT_MODELS=qwen4exp
+            -DBASALT_PYTHON_ENV=OFF
+            -DBASALT_CUDA_RUNPATH=OFF
+            -DCMAKE_CUDA_ARCHITECTURES=120
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build -j "$(nproc)"
+
+      - name: Package
+        run: |
+          if [ ! -x build/bin/basalt ]; then echo "build/bin/basalt not found" >&2; exit 1; fi
+          mkdir -p pkg
+          cp -r build/bin pkg/bin
+          cp -r serve pkg/serve
+          cp pyproject.toml uv.lock pkg/ 2>/dev/null || true
+          cp -r data pkg/data 2>/dev/null || true
+          cp README.md pkg/ 2>/dev/null || true
+          tar -czf "basalt-linux-x64-${{ steps.sync.outputs.built_sha }}.tar.gz" -C pkg .
+          ls -la "basalt-linux-x64-${{ steps.sync.outputs.built_sha }}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: basalt-linux-x64-${{ steps.sync.outputs.built_sha }}
+          path: basalt-linux-x64-${{ steps.sync.outputs.built_sha }}.tar.gz
+          retention-days: 90
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="auto-linux-${{ steps.sync.outputs.built_sha }}"
+          gh release create "$tag" "basalt-linux-x64-${{ steps.sync.outputs.built_sha }}.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Basalt auto-build ${{ steps.sync.outputs.built_sha }} (Linux x64 sm_120)" \
+            --notes "Built from $UPSTREAM@${{ needs.check.outputs.sha }}. Linux x64, sm_120 (RTX 5070), CUDA ${{ env.CUDA_VERSION }}. Models: qwen4exp (Qwen4-35B-A3B + Flash-Next). Runtime-dispatched AVX-512 CPU kernels. Run: bin/basalt serve <model>."
