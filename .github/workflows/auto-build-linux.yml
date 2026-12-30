@@ -92,15 +92,15 @@ jobs:
 
       - name: Configure (sm_120, qwen4exp)
         run: |
-          cmake -S . -B build -G Ninja
-            -DCMAKE_BUILD_TYPE=Release
-            -DBUILD_TESTING=OFF
-            -DBASALT_MODELS=qwen4exp
-            -DBASALT_PYTHON_ENV=OFF
-            -DBASALT_CUDA_RUNPATH=OFF
-            -DCMAKE_CUDA_ARCHITECTURES=120
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DBASALT_MODELS=qwen4exp \
+            -DBASALT_PYTHON_ENV=OFF \
+            -DBASALT_CUDA_RUNPATH=OFF \
+            -DCMAKE_CUDA_ARCHITECTURES=120 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
 
       - name: Build
